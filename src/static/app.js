@@ -2,7 +2,52 @@ document.addEventListener("DOMContentLoaded", () => {
   const activitiesList = document.getElementById("activities-list");
   const activitySelect = document.getElementById("activity");
   const signupForm = document.getElementById("signup-form");
+  const signupContainer = document.getElementById("signup-container");
   const messageDiv = document.getElementById("message");
+  const accountButton = document.getElementById("account-button");
+  const logoutButton = document.getElementById("logout-button");
+  const teacherName = document.getElementById("teacher-name");
+  const loginDialog = document.getElementById("login-dialog");
+  const loginForm = document.getElementById("login-form");
+  const loginError = document.getElementById("login-error");
+  let isTeacher = false;
+
+  function setTeacherStatus(authenticated, username = "") {
+    isTeacher = authenticated;
+    signupContainer.classList.toggle("hidden", !authenticated);
+    accountButton.classList.toggle("hidden", authenticated);
+    logoutButton.classList.toggle("hidden", !authenticated);
+    teacherName.classList.toggle("hidden", !authenticated);
+    teacherName.textContent = authenticated ? `Signed in as ${username}` : "";
+  }
+
+  function showMessage(text, type) {
+    messageDiv.textContent = text;
+    messageDiv.className = type;
+    messageDiv.classList.remove("hidden");
+    setTimeout(() => messageDiv.classList.add("hidden"), 5000);
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (character) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[character]
+    );
+  }
+
+  async function refreshTeacherSession() {
+    const response = await fetch("/auth/session");
+    if (!response.ok) {
+      throw new Error("Unable to check teacher sign-in status");
+    }
+    const session = await response.json();
+    setTeacherStatus(session.authenticated, session.username || "");
+  }
 
   // Function to fetch activities from API
   async function fetchActivities() {
@@ -12,6 +57,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Clear loading message
       activitiesList.innerHTML = "";
+      activitySelect.replaceChildren(new Option("-- Select an activity --", ""));
 
       // Populate activities list
       Object.entries(activities).forEach(([name, details]) => {
@@ -28,10 +74,18 @@ document.addEventListener("DOMContentLoaded", () => {
               <h5>Participants:</h5>
               <ul class="participants-list">
                 ${details.participants
-                  .map(
-                    (email) =>
-                      `<li><span class="participant-email">${email}</span><button class="delete-btn" data-activity="${name}" data-email="${email}">❌</button></li>`
-                  )
+                  .map((email) => {
+                    const safeEmail = escapeHtml(email);
+                    const safeActivity = escapeHtml(name);
+                    return `<li>
+                      <span class="participant-email">${safeEmail}</span>
+                      ${
+                        isTeacher
+                          ? `<button class="delete-btn" data-activity="${safeActivity}" data-email="${safeEmail}" aria-label="Unregister ${safeEmail}">❌</button>`
+                          : ""
+                      }
+                    </li>`;
+                  })
                   .join("")}
               </ul>
             </div>`
@@ -86,27 +140,16 @@ document.addEventListener("DOMContentLoaded", () => {
       const result = await response.json();
 
       if (response.ok) {
-        messageDiv.textContent = result.message;
-        messageDiv.className = "success";
+        showMessage(result.message, "success");
 
         // Refresh activities list to show updated participants
         fetchActivities();
       } else {
-        messageDiv.textContent = result.detail || "An error occurred";
-        messageDiv.className = "error";
+        showMessage(result.detail || "An error occurred", "error");
       }
-
-      messageDiv.classList.remove("hidden");
-
-      // Hide message after 5 seconds
-      setTimeout(() => {
-        messageDiv.classList.add("hidden");
-      }, 5000);
     } catch (error) {
-      messageDiv.textContent = "Failed to unregister. Please try again.";
-      messageDiv.className = "error";
-      messageDiv.classList.remove("hidden");
       console.error("Error unregistering:", error);
+      showMessage("Failed to unregister. Please try again.", "error");
     }
   }
 
@@ -130,31 +173,84 @@ document.addEventListener("DOMContentLoaded", () => {
       const result = await response.json();
 
       if (response.ok) {
-        messageDiv.textContent = result.message;
-        messageDiv.className = "success";
+        showMessage(result.message, "success");
         signupForm.reset();
 
         // Refresh activities list to show updated participants
         fetchActivities();
       } else {
-        messageDiv.textContent = result.detail || "An error occurred";
-        messageDiv.className = "error";
+        showMessage(result.detail || "An error occurred", "error");
+      }
+    } catch (error) {
+      console.error("Error signing up:", error);
+      showMessage("Failed to sign up. Please try again.", "error");
+    }
+  });
+
+  accountButton.addEventListener("click", () => {
+    loginError.classList.add("hidden");
+    loginForm.reset();
+    loginDialog.showModal();
+  });
+
+  document.getElementById("cancel-login").addEventListener("click", () => {
+    loginDialog.close();
+  });
+
+  loginForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    loginError.classList.add("hidden");
+
+    try {
+      const response = await fetch("/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("username").value,
+          password: document.getElementById("password").value,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        loginError.textContent = result.detail || "Unable to sign in";
+        loginError.classList.remove("hidden");
+        return;
       }
 
-      messageDiv.classList.remove("hidden");
-
-      // Hide message after 5 seconds
-      setTimeout(() => {
-        messageDiv.classList.add("hidden");
-      }, 5000);
+      loginDialog.close();
+      loginForm.reset();
+      setTeacherStatus(true, result.username);
+      await fetchActivities();
+      showMessage("Signed in successfully.", "success");
     } catch (error) {
-      messageDiv.textContent = "Failed to sign up. Please try again.";
-      messageDiv.className = "error";
-      messageDiv.classList.remove("hidden");
-      console.error("Error signing up:", error);
+      console.error("Error signing in:", error);
+      loginError.textContent = "Unable to sign in. Please try again.";
+      loginError.classList.remove("hidden");
+    }
+  });
+
+  logoutButton.addEventListener("click", async () => {
+    try {
+      const response = await fetch("/auth/logout", { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) {
+        showMessage(result.detail || "Unable to sign out", "error");
+        return;
+      }
+      setTeacherStatus(false);
+      await fetchActivities();
+      showMessage(result.message, "success");
+    } catch (error) {
+      console.error("Error signing out:", error);
+      showMessage("Unable to sign out. Please try again.", "error");
     }
   });
 
   // Initialize app
-  fetchActivities();
+  setTeacherStatus(false);
+  refreshTeacherSession()
+    .catch((error) => {
+      console.error("Error checking teacher sign-in status:", error);
+    })
+    .finally(fetchActivities);
 });
