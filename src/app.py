@@ -5,14 +5,25 @@ A super simple FastAPI application that allows students to view and sign up
 for extracurricular activities at Mergington High School.
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
+from starlette.middleware.sessions import SessionMiddleware
 import os
 from pathlib import Path
+import secrets
+
+from .auth import load_teacher_accounts, verify_password
 
 app = FastAPI(title="Mergington High School API",
               description="API for viewing and signing up for extracurricular activities")
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=os.environ.get("SESSION_SECRET") or secrets.token_urlsafe(32),
+    same_site="lax",
+    https_only=os.environ.get("COOKIE_SECURE", "").lower() == "true",
+)
 
 # Mount the static files directory
 current_dir = Path(__file__).parent
@@ -83,13 +94,65 @@ def root():
     return RedirectResponse(url="/static/index.html")
 
 
+class TeacherLogin(BaseModel):
+    username: str = Field(min_length=1, max_length=100)
+    password: str = Field(min_length=1, max_length=256)
+
+
+def require_teacher(request: Request) -> str:
+    username = request.session.get("teacher")
+    if not username:
+        raise HTTPException(status_code=401, detail="Teacher sign-in required")
+    return username
+
+
+@app.get("/auth/session")
+def get_teacher_session(request: Request):
+    username = request.session.get("teacher")
+    return {"authenticated": bool(username), "username": username}
+
+
+@app.post("/auth/login")
+def teacher_login(credentials: TeacherLogin, request: Request):
+    try:
+        accounts = load_teacher_accounts()
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Teacher login is not configured",
+        ) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=500,
+            detail="Teacher account configuration is invalid",
+        ) from error
+
+    password_hash = accounts.get(credentials.username)
+    if not password_hash or not verify_password(credentials.password, password_hash):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    request.session.clear()
+    request.session["teacher"] = credentials.username
+    return {"message": "Signed in", "username": credentials.username}
+
+
+@app.post("/auth/logout")
+def teacher_logout(request: Request):
+    request.session.clear()
+    return {"message": "Signed out"}
+
+
 @app.get("/activities")
 def get_activities():
     return activities
 
 
 @app.post("/activities/{activity_name}/signup")
-def signup_for_activity(activity_name: str, email: str):
+def signup_for_activity(
+    activity_name: str,
+    email: str,
+    _teacher: str = Depends(require_teacher),
+):
     """Sign up a student for an activity"""
     # Validate activity exists
     if activity_name not in activities:
@@ -111,7 +174,11 @@ def signup_for_activity(activity_name: str, email: str):
 
 
 @app.delete("/activities/{activity_name}/unregister")
-def unregister_from_activity(activity_name: str, email: str):
+def unregister_from_activity(
+    activity_name: str,
+    email: str,
+    _teacher: str = Depends(require_teacher),
+):
     """Unregister a student from an activity"""
     # Validate activity exists
     if activity_name not in activities:
